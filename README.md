@@ -1,28 +1,26 @@
 # Userspace TCP/IP Stack in Python
 
-A TCP/IP stack built from scratch in Python, running in user space on Linux, with an end-to-end encrypted messenger planned on top of it.
+I'm building a TCP/IP stack from scratch in Python, running in user space on Linux. The long-term goal is an end-to-end encrypted messenger running on top of it.
 
-Instead of calling the operating system's `socket()` API, the program reads raw IP packets from a virtual network interface and implements the protocols itself: parsing headers, verifying checksums, and building its own replies. Right now the stack can decode IPv4, ICMP, UDP and TCP packets, and it answers `ping`.
+Instead of using the operating system's `socket()` API, my program reads raw IP packets from a virtual network interface and handles the protocols itself: parsing headers, checking checksums and building its own replies. So far it decodes IPv4, ICMP, UDP and TCP packets, and it answers `ping` (ICMP echo requests only).
 
-> **Status:** Steps 1 and 2 are done. The rest is planned, see the roadmap.
-
-![ping answered by this stack, confirmed with tcpdump](docs/icmp-ping.png)
+![ping answered by my stack, confirmed with tcpdump](docs/icmp-ping.png)
 
 ## Why this project
 
-Network engineering usually means configuring protocols: OSPF, IPsec, VLANs. I wanted to understand how the protocols work underneath, down to individual header bytes and checksums. Building the stack myself, and checking it against `tcpdump` and the real Linux network stack, is the most direct way I found to learn that.
+My other projects configure and automate networks (OSPF, IPsec, VLANs). I wanted to understand how the protocols work underneath, down to the header bytes and checksums. Building them myself and comparing the result with `tcpdump` and the real Linux network stack is how I'm doing that.
 
 ## Roadmap
 
 | Step | What | Status |
 |---|---|---|
 | 1 | TUN device and packet dissector (IPv4, ICMP, UDP, TCP) | Done |
-| 2 | ICMP responder: `ping` is answered by this code | Done |
+| 2 | ICMP responder: `ping` is answered by my code | Done |
 | 3 | UDP echo server | Planned |
 | 4 | TCP handshake and teardown (state machine) | Planned |
-| 5 | Reliable TCP data transfer: sequence numbers, retransmission, out-of-order handling | Planned |
-| 6 | Flow control and basic congestion control, with throughput graphs | Planned |
-| 7 | Messaging application on top of the stack, with end-to-end encryption | Planned |
+| 5 | Reliable TCP data transfer: retransmission, out-of-order segments | Planned |
+| 6 | Flow control and basic congestion control | Planned |
+| 7 | Messaging app on top of the stack, with end-to-end encryption | Planned |
 
 Each finished step is tagged in Git (`step-1`, `step-2`, ...).
 
@@ -30,11 +28,11 @@ Each finished step is tagged in Git (`step-1`, `step-2`, ...).
 
 ### The TUN device
 
-A TUN device is a virtual network interface. Normally the kernel handles every packet. With TUN, the kernel sends packets for that interface to a file descriptor instead, and my program reads and writes them directly. Each read returns exactly one raw IP packet.
+A TUN device is a virtual network interface. Normally the kernel handles every packet. With TUN, the kernel gives the packets for that interface to my program instead, and each read returns one raw IP packet.
 
-The setup (`setup.sh`) gives the kernel the address `10.0.0.1` on `tun0`. Nobody owns `10.0.0.2`, so anything sent to it arrives in my program, which acts as the host `10.0.0.2`.
+`setup.sh` gives the kernel the address `10.0.0.1` on `tun0`. Nobody owns `10.0.0.2`, so anything sent there arrives in my program, which acts as the host `10.0.0.2`.
 
-TUN works at layer 3 and delivers IP packets. Its sibling, TAP, works at layer 2 and delivers Ethernet frames, which would also require implementing ARP. I chose TUN to keep the early steps focused on IP and above.
+TUN works at layer 3 (IP packets). TAP works at layer 2 (Ethernet frames) and would also need ARP. I chose TUN to start with IP and above.
 
 ### Headers nest inside each other
 
@@ -45,39 +43,39 @@ TUN works at layer 3 and delivers IP packets. Its sibling, TAP, works at layer 2
 +-----------+-----------------+----------------+
 ```
 
-The IP header says how long it is and which protocol follows (1 = ICMP, 6 = TCP, 17 = UDP). Each parser decodes its own layer and hands the rest on.
+The IP header says how long it is and which protocol comes next (1 = ICMP, 6 = TCP, 17 = UDP). Each parser decodes its own layer and passes the rest on.
 
 ### Variable header length
 
-IPv4 headers are not always 20 bytes. The IHL field counts the header length in 4-byte units, so options make it larger. While testing I saw an IGMP packet with `ihl: 24`. A parser that assumed 20 bytes would start reading the payload 4 bytes too early. Both IPv4 and TCP work this way, so both parsers read the length from the packet.
+An IPv4 header is not always 20 bytes. The IHL field counts its length in 4-byte units, so IP options make it longer. In my capture I saw an IGMP packet with `ihl: 24`. If I had assumed 20 bytes, I would have started reading the payload 4 bytes too early. TCP headers work the same way, so both parsers read the length from the packet.
 
 ### Byte order
 
-Packet fields are big-endian ("network byte order"), while the CPU is little-endian. Every `struct` format in the code starts with `!` to read and write network byte order and to avoid alignment padding, so the format matches the packet layout exactly.
+Packet fields are big-endian (network byte order), but my CPU is little-endian. Every `struct` format in the code starts with `!`, which reads and writes network byte order and adds no padding, so the format matches the packet exactly.
 
 ### The Internet checksum
 
-IP, ICMP, UDP and TCP use the same checksum (RFC 1071):
+IP, ICMP, UDP and TCP all use the same checksum (RFC 1071):
 
-1. Treat the data as 16-bit words and add them up, folding any carry back in.
-2. Flip all bits. This is the checksum, which the sender puts in the packet.
-3. The receiver sums the data **including the checksum field**. A correct packet adds up to all ones, and flipping that gives `0`.
+1. Add the data up as 16-bit words, folding any carry back in.
+2. Flip all the bits. That is the checksum, and the sender puts it in the packet.
+3. The receiver adds up the data including the checksum field. A correct packet sums to all ones, and flipping that gives `0`.
 
-So verification is just "does the recomputed checksum equal 0?". It detects accidental corruption only and offers no security.
+So checking a packet means checking that the result is 0. It catches accidental corruption only, not tampering.
 
 ### The pseudo header
 
-UDP and TCP headers contain no IP addresses, and the IP header checksum covers only the IP header. To catch segments delivered to the wrong host, the sender includes the source IP, destination IP, protocol and length in the checksum calculation. These values are never sent. The receiver rebuilds them from the IP header it received. A unit test shows the effect: the same TCP segment verifies with the right addresses and fails with a different one.
+UDP and TCP headers don't contain IP addresses, and the IP checksum only covers the IP header. To catch a segment that reached the wrong host, the sender also puts the source IP, destination IP, protocol and length into the checksum calculation. These values are not sent. The receiver rebuilds them from the IP header. One of my tests shows it: the same TCP segment passes with the right IPs and fails with different ones.
 
 ### Answering a ping
 
-For an ICMP echo request (type 8) addressed to `10.0.0.2`, `responder.py`:
+For an ICMP echo request (type 8) sent to `10.0.0.2`, `responder.py`:
 
-1. verifies the IP and ICMP checksums and drops the packet if either is wrong
+1. checks the IP and ICMP checksums and drops the packet if either is wrong
 2. builds an echo reply (type 0) with the same id, sequence number and payload
 3. recomputes the ICMP checksum, because changing the type changes it
-4. wraps it in a new IPv4 header with source and destination swapped, and a fresh IP checksum
-5. writes the packet back to `tun0`, where the kernel hands it to `ping`
+4. puts it in a new IPv4 header with source and destination swapped and a fresh IP checksum
+5. writes it back to `tun0`, where the kernel hands it to `ping`
 
 ```mermaid
 sequenceDiagram
@@ -93,7 +91,7 @@ sequenceDiagram
 
 ## Results
 
-### Step 2: ping answered by this code
+### Step 2: ping answered by my code
 
 `responder.py` running, `ping -c 3 10.0.0.2` in another terminal:
 
@@ -105,7 +103,7 @@ sequenceDiagram
 3 packets transmitted, 3 received, 0% packet loss
 ```
 
-`tcpdump -i tun0 -n` running at the same time, as independent confirmation:
+`tcpdump -i tun0 -n` at the same time, as an independent check:
 
 ```
 IP 10.0.0.1 > 10.0.0.2: ICMP echo request, id 14509, seq 1, length 64
@@ -118,31 +116,31 @@ IP 10.0.0.2 > 10.0.0.1: ICMP echo reply, id 14509, seq 3, length 64
 
 ### Step 1: packet dissector
 
-<!-- TODO: run `python3 dissector.py` while generating traffic (ping, `nc -u`, `nc`) and paste your real output here, next to the matching tcpdump lines. -->
+<!-- TODO: run `python3 dissector.py` while generating traffic (ping, `nc -u`, `nc`) and paste your real output here. -->
 
 ## Usage
 
-Requirements: Linux with TUN support (developed on an Ubuntu VM), Python 3, and `tcpdump` for verification. No third-party Python packages are needed.
+Needs Linux with TUN support (I use an Ubuntu VM), Python 3 and `tcpdump`. No extra Python packages.
 
 ```bash
-./setup.sh                   # create tun0 (10.0.0.1/24); re-run after every reboot
+./setup.sh                   # create tun0 (10.0.0.1/24); run again after every reboot
 python3 -m unittest -v       # run the tests
 
 # Step 1: decode packets arriving on tun0
-python3 dissector.py         # hides multicast noise; use --all to show everything
+python3 dissector.py         # hides multicast noise; --all shows everything
 
 # Step 2: answer ping
 python3 responder.py
 ping -c 3 10.0.0.2           # in another terminal
 ```
 
-Only one program can hold `tun0` at a time. To watch traffic while the responder runs, use `sudo tcpdump -i tun0 -n`, not the dissector.
+Only one program can use `tun0` at a time. To watch traffic while the responder runs, use `sudo tcpdump -i tun0 -n`.
 
 ## Project structure
 
 ```
 .
-├── stack/                 the reusable library, grows with each step
+├── stack/                 the library, grows with each step
 │   ├── tun.py             opens the TUN device
 │   ├── checksum.py        Internet checksum and pseudo-header checksum
 │   ├── ipv4.py            parse_ipv4, build_ipv4
@@ -158,57 +156,21 @@ Only one program can hold `tun0` at a time. To watch traffic while the responder
 
 ## Testing
 
-The tests are known-answer tests for the checksum and the parsers, plus tests of the responder's decisions:
+The unit tests cover:
 
-- the checksum matches the example in RFC 1071
-- a published IPv4 header parses and verifies, and a corrupted one is detected
-- a header with options is parsed using its IHL, not an assumed 20 bytes
-- IP, ICMP, UDP and TCP packets survive a build-and-parse round trip
-- a TCP segment fails verification when the pseudo-header IPs differ
-- the responder answers valid pings, and ignores pings to other hosts, corrupted ICMP, other protocols and garbage
+- the checksum against the example in RFC 1071
+- a published IPv4 header: parsed and verified, and detected when corrupted
+- a header with options, parsed using its IHL instead of an assumed 20 bytes
+- build-and-parse round trips for IP, ICMP, UDP and TCP
+- a TCP segment failing verification when the pseudo-header IPs differ
+- the responder answering valid pings and ignoring pings to other hosts, corrupted ICMP, other protocols and garbage
 
-The responder's decision logic is a plain function (`handle`) that takes bytes and returns bytes, so it is testable without a TUN device. Beyond the unit tests, the live test is `ping` plus `tcpdump`, shown above.
-
-## Design decisions
-
-- **Python:** speed is irrelevant at this traffic volume, and `struct` makes every byte of a header visible. A later port to C is possible.
-- **Validation before trust:** malformed or corrupted packets are dropped, never answered, and never crash the loop.
-- **Small modules, one protocol each:** each later step adds files to `stack/` without rewriting earlier ones.
-
-## Limitations
-
-- IPv4 only; no IPv6
-- No fragmentation, and no IP options when sending
-- Echo requests are the only ICMP messages answered
-- Single process and single-threaded; Linux only
-- An educational project, not meant for production use
-
-## Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| `ping` shows 100% loss | Make sure `responder.py` is running and `tun0` is up (`ip addr show tun0`) |
-| `tun0` is missing after a reboot | Run `./setup.sh` again |
-| `Device or resource busy` | Another program already holds `tun0`; stop it first |
-| `Operation not permitted` | Run `./setup.sh` first, or run the script with `sudo` |
+The responder's logic is a plain function (`handle`) that takes bytes and returns bytes, so it can be tested without a TUN device. The live test is `ping` plus `tcpdump`, shown above.
 
 ## What I learned
 
-<!-- TODO: write this in your own words. Ideas from what you actually saw and did:
-- the IGMP packet with ihl 24 and why the header length cannot be assumed
-- the SYN that Linux keeps retrying with growing delays, which is TCP retransmission, coming in Step 5
+<!-- TODO: write this yourself, in your own words. Things you actually saw:
+- the IGMP packet with ihl 24, and why the header length can't be assumed
+- the SYN that Linux keeps retrying with growing delays (TCP retransmission, Step 5)
 - why a correct checksum sums to 0
-- debugging with tcpdump as an independent reference -->
-
-## References
-
-- [RFC 791: Internet Protocol](https://www.rfc-editor.org/rfc/rfc791)
-- [RFC 792: ICMP](https://www.rfc-editor.org/rfc/rfc792)
-- [RFC 1071: Computing the Internet checksum](https://www.rfc-editor.org/rfc/rfc1071)
-- [RFC 9293: TCP](https://www.rfc-editor.org/rfc/rfc9293)
-- [Let's code a TCP/IP stack](https://saminiir.com/lets-code-tcp-ip-stack-1-ethernet-arp) by Sami Niiranen, a C implementation I used as a conceptual reference
-
-## Notes
-
-<!-- TODO: edit so it matches what is true for you. Suggested wording: -->
-I built this as a learning project, using Claude (Anthropic) as a tutor and for initial code scaffolding. I ran it, tested it against `tcpdump` and real `ping`, and reviewed it myself.
+- using tcpdump as an independent check -->
