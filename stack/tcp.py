@@ -1,4 +1,4 @@
-"""TCP: parse segments (building them comes in a later step)."""
+"""TCP: parse and build segments."""
 import struct
 
 from stack.checksum import pseudo_header_checksum
@@ -6,6 +6,7 @@ from stack.ipv4 import PROTO_TCP
 
 FLAG_BITS = [("FIN", 0x01), ("SYN", 0x02), ("RST", 0x04), ("PSH", 0x08),
              ("ACK", 0x10), ("URG", 0x20), ("ECE", 0x40), ("CWR", 0x80)]
+FLAG_VALUES = dict(FLAG_BITS)
 
 
 def parse_tcp(data, src_ip, dst_ip):
@@ -30,3 +31,17 @@ def parse_tcp(data, src_ip, dst_ip):
         "options": data[20:header_len],
         "payload": data[header_len:],
     }
+
+
+def build_tcp(src_ip, dst_ip, src_port, dst_port, seq, ack, flags, payload=b"", window=65535):
+    """Return a TCP segment (20-byte header, no options, + payload).
+
+    flags is a collection of flag names, for example {"SYN", "ACK"}.
+    """
+    flag_value = sum(FLAG_VALUES[name] for name in flags)
+    header = struct.pack("!HHIIHHHH", src_port, dst_port, seq, ack,
+                         (5 << 12) | flag_value, window, 0, 0)  # header length 5 x 4 = 20
+    segment = header + payload
+    checksum = pseudo_header_checksum(src_ip, dst_ip, PROTO_TCP, segment)
+    # unlike UDP, a computed checksum of 0 is simply sent as 0
+    return segment[:16] + struct.pack("!H", checksum) + segment[18:]
