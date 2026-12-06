@@ -1,14 +1,15 @@
-"""Step 4: a TCP server that completes handshakes and closes connections cleanly.
-It accepts connections on port 7 and discards what it receives (the echo comes
-in Step 5). Ping and UDP echo still work.
+"""Steps 4 and 5a: a TCP echo server on port 7. It completes handshakes, sends
+back everything it receives, and closes connections cleanly. Ping and UDP echo
+still work.
 
 Run:   python3 tcp_server.py
-Then:  nc -v 10.0.0.2 7        (Ctrl+C to close the connection)
+Then:  nc -v 10.0.0.2 7        (type something, it comes back; Ctrl+C to close)
 """
 import os
 
 import udp_echo
 from stack.connection import CLOSED, Connection, seq_add
+from stack.echo_connection import EchoConnection
 from stack.ipv4 import PROTO_TCP, build_ipv4, parse_ipv4
 from stack.tcp import build_tcp, parse_tcp
 from stack.tun import open_tun
@@ -30,9 +31,10 @@ def reset_for(seg):
 
 
 class TcpServer:
-    def __init__(self, ip=OUR_IP, port=LISTEN_PORT, log=None):
+    def __init__(self, ip=OUR_IP, port=LISTEN_PORT, log=None, connection_class=Connection):
         self.ip = ip
         self.port = port
+        self.connection_class = connection_class
         self.connections = {}  # (peer ip, peer port) -> Connection
         self.log = log or (lambda message: None)
 
@@ -54,7 +56,7 @@ class TcpServer:
         if conn is None:
             opens = "SYN" in seg["flags"] and "ACK" not in seg["flags"]
             if seg["dst_port"] == self.port and opens:
-                conn = self.connections[peer] = Connection()
+                conn = self.connections[peer] = self.connection_class()
             elif "RST" in seg["flags"]:
                 return []  # never answer a RST with a RST
             else:
@@ -69,14 +71,15 @@ class TcpServer:
         return [self._packet(peer, self.port, reply) for reply in replies]
 
     def _packet(self, peer, local_port, reply):
-        flags, seq, ack = reply
-        tcp = build_tcp(self.ip, peer[0], local_port, peer[1], seq, ack, flags)
+        flags, seq, ack, *data = reply  # segments that carry data have a 4th item: the payload
+        payload = data[0] if data else b""
+        tcp = build_tcp(self.ip, peer[0], local_port, peer[1], seq, ack, flags, payload)
         return build_ipv4(self.ip, peer[0], PROTO_TCP, tcp)
 
 
 def main():
     fd = open_tun()
-    server = TcpServer(log=print)
+    server = TcpServer(log=print, connection_class=EchoConnection)
     print(f"{OUR_IP}: ping, UDP echo on 7, TCP connections on {LISTEN_PORT}... (Ctrl+C to stop)")
     try:
         while True:
