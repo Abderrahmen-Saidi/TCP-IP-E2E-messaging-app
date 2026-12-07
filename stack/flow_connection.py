@@ -32,11 +32,15 @@ class FlowControlConnection(ReliableConnection):
         
         # Calculate available room in the peer's window
         room = max(0, self.peer_window - self.bytes_in_flight)
-
+	
+	
+	# Window probe		
         if room == 0 and self.bytes_in_flight == 0:
             room = 1
         
         # Split the data into segments and return them
+        chunk = self.send_queue[:room]
+        self.send_queue = self.send_queue[room:]
         return super().make_data_segments(chunk)
         
      
