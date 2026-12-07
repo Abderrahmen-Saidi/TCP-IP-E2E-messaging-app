@@ -1,7 +1,8 @@
-"""A TCP echo server on port 7 that survives packet loss. It completes
-handshakes, sends back everything it receives, sends segments again when they
-are not acknowledged, and closes connections cleanly. Ping and UDP echo still
-work.
+"""A TCP echo server on port 7 that survives packet loss and slow readers.
+
+It completes handshakes, sends back everything it receives (never more than the
+client has room for), sends segments again when they are not acknowledged, and
+closes connections cleanly. Ping and UDP echo still work.
 
 Run:   python3 tcp_server.py
        python3 tcp_server.py --loss 0.2     (drop 20% of packets in both directions)
@@ -16,7 +17,7 @@ import select
 import udp_echo
 from stack.connection import CLOSED, Connection, seq_add
 from stack.ipv4 import PROTO_TCP, build_ipv4, parse_ipv4
-from stack.reliable_connection import ReliableConnection
+from stack.flow_connection import FlowControlConnection
 from stack.tcp import build_tcp, parse_tcp
 from stack.tun import open_tun
 
@@ -126,7 +127,7 @@ def main():
         return False
 
     fd = open_tun()
-    server = TcpServer(log=print, connection_class=ReliableConnection)
+    server = TcpServer(log=print, connection_class=FlowControlConnection)
     note = f", dropping {args.loss:.0%} of packets" if args.loss else ""
     print(f"{OUR_IP}: ping, UDP echo on 7, TCP connections on {LISTEN_PORT}{note}... (Ctrl+C to stop)")
     try:

@@ -16,6 +16,6 @@ def udp_datagram(sport, dport, payload):
     return seg[:6] + struct.pack("!H", pseudo_header_checksum(SRC, DST, 17, seg)) + seg[8:]
 
 
-def tcp_segment(sport, dport, seq, ack, flags, payload=b""):
-    seg = struct.pack("!HHIIHHHH", sport, dport, seq, ack, (5 << 12) | flags, 65535, 0, 0) + payload
+def tcp_segment(sport, dport, seq, ack, flags, payload=b"", window=65535):
+    seg = struct.pack("!HHIIHHHH", sport, dport, seq, ack, (5 << 12) | flags, window, 0, 0) + payload
     return seg[:16] + struct.pack("!H", pseudo_header_checksum(SRC, DST, 6, seg)) + seg[18:]

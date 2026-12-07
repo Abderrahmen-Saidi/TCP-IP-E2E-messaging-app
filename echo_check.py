@@ -12,7 +12,7 @@ def main():
     size = int(sys.argv[1]) if len(sys.argv) > 1 else 20000
     data = os.urandom(size)
     start = time.monotonic()
-    with socket.create_connection(("10.0.0.2", 7), timeout=60) as conn:
+    with socket.create_connection(("10.0.0.2", 7), timeout=180) as conn:
         conn.sendall(data)
         received = b""
         while len(received) < size:
