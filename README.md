@@ -102,7 +102,9 @@ stateDiagram-v2
 `stack/echo_connection.py` adds the sending side. Data received in order is echoed back. Sequence numbers count bytes, so the data is cut into segments of at most 536 bytes (the default size every host accepts), and each segment starts exactly where the previous one ended. The echo segments also carry the acknowledgement for the data, so no separate ACK is needed.
 
 One detail that matters: the Linux client can put its FIN on the last data segment. The data has to be handled first, otherwise my FIN would jump ahead of the echoed bytes.
+
 ![TCP echo working](docs/tcp-echo.png)
+
 ### Surviving packet loss (Step 5b)
 
 Until now a lost segment was simply gone: the stack sent it and forgot it. `stack/reliable_connection.py` fixes that:
