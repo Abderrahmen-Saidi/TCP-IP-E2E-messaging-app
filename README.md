@@ -284,6 +284,33 @@ $ python3 tcp_server.py --loss 0.1 --seed 3
 
 At 20% loss a 1000-byte echo took 1.06 s, but a 20,000-byte transfer ran into my client's 60 second timeout. Nothing was broken: both sides back off exponentially, and with one packet in five lost in each direction a single segment can fail several times in a row.
 
+### Step 6a: flow control
+
+![Slow reader with flow control](docs/step6a-slow-reader.png)
+
+`slow_reader_check.py` sends 150,000 bytes to the echo server, waits 3 seconds without reading anything, then reads the echo back:
+
+```
+$ python3 slow_reader_check.py 150000 3
+sent 150000 bytes after 0.02s, now not reading for 3.0s
+read 150000 bytes back, identical: True, total 3.5s
+```
+
+The server log of the same run:
+
+```
+10.0.0.2: ping, UDP echo on 7, TCP connections on 7... (Ctrl+C to stop)
+10.0.0.1:42630  LISTEN -> SYN_RECEIVED
+10.0.0.1:42630  SYN_RECEIVED -> ESTABLISHED
+10.0.0.1:42630  sending seq=1983364822 again
+10.0.0.1:42630  sending seq=1983364822 again
+10.0.0.1:42630  sending seq=1983364822 again
+10.0.0.1:42630  ESTABLISHED -> LAST_ACK
+10.0.0.1:42630  LAST_ACK -> CLOSED
+```
+
+While the client was not reading, its receive window filled up and closed, and the rest of the echo waited in the queue instead of being thrown at it. The three identical `sending seq=1983364822 again` lines are one segment: the one-byte window probe, sent again by the retransmission timer with a growing wait while the window stayed at 0. When the client started reading, the window reopened and the queued echo was released. The total of 3.5 s is the 3 s wait plus about half a second to read 150,000 bytes.
+
 ## Usage
 
 Needs Linux with TUN support (I use an Ubuntu VM), Python 3 and `tcpdump`. No extra Python packages.
