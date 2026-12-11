@@ -159,5 +159,47 @@ class TestFinWaitsForTheEcho(unittest.TestCase):
         self.assertEqual(conn.state, LAST_ACK)
 
 
+class TestDataIsAlwaysAcknowledged(unittest.TestCase):
+    def test_data_is_acknowledged_even_when_no_echo_can_be_sent(self):
+        # The echo normally carries the ACK for the data it answers. But when the
+        # client's window is full we may not send any echo, and without a plain ACK
+        # the client would never learn that its data arrived and would stall.
+        clock = FakeClock()
+        conn = established(clock, window=1000)
+        client_sends(conn)                              # window is now full: 1000 bytes in flight
+        out = conn.on_segment(seg(seq=3501, ack=1001, flags=["PSH", "ACK"], payload=b"x" * 500, window=1000))
+        self.assertEqual(out, [({"ACK"}, 2001, 4001)])  # 3500 + 500 bytes received, nothing echoed yet
+
+    def test_no_extra_ack_when_the_echo_already_carries_it(self):
+        clock = FakeClock()
+        conn = established(clock, window=1000)
+        out = client_sends(conn, b"hello")
+        self.assertEqual(out, [(PSH_ACK, 1001, 506, b"hello")])   # the echo is the ACK
+
+    def test_plain_acks_from_the_client_are_not_answered(self):
+        clock = FakeClock()
+        conn = established(clock, window=1000)
+        self.assertEqual(conn.on_segment(seg(seq=501, ack=1001, flags=["ACK"], window=1000)), [])
+
+
+    def test_a_plain_ack_never_starts_beyond_the_peers_window(self):
+        # The client's window closed and our one-byte probe is in flight (snd_nxt = 2002).
+        # The client still expects byte 2001, so a plain ACK must carry 2001, not 2002:
+        # a segment outside the window is thrown away, ACK included.
+        clock = FakeClock()
+        conn = established(clock, window=1000)
+        client_sends(conn)
+        conn.on_segment(seg(seq=3501, ack=2001, flags=["ACK"], window=0))      # probe goes out
+        self.assertEqual(conn.snd_nxt, 2002)
+        out = conn.on_segment(seg(seq=3501, ack=2001, flags=["PSH", "ACK"], payload=b"x" * 500, window=0))
+        self.assertEqual(out, [({"ACK"}, 2001, 4001)])
+
+    def test_plain_acks_use_the_normal_sequence_number_when_there_is_room(self):
+        clock = FakeClock()
+        conn = established(clock, window=65535)
+        client_sends(conn, b"hello", window=65535)                             # 5 bytes in flight
+        out = conn.on_segment(seg(seq=506, ack=1001, flags=["PSH", "ACK"], payload=b"", window=65535))
+        self.assertEqual(out, [])
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,7 @@ released only as the window allows.
 """
 import time
 
-from stack.connection import ESTABLISHED
+from stack.connection import ESTABLISHED, seq_add
 from stack.reliable_connection import ReliableConnection
 
 
@@ -60,8 +60,28 @@ class FlowControlConnection(ReliableConnection):
             self.held_fin = seg  # our echo must go out before our own FIN; handle it later
             return []
 
-        replies = super().on_segment(seg)
-        return replies + self._release()
+        received_before = self.rcv_nxt
+        replies = super().on_segment(seg) + self._release()
+        replies = [self._keep_ack_inside_window(reply) for reply in replies]
+        
+        ''' The echo normally carries the ACK for the data it answers. If new data
+        arrived but no echo could be sent (the peer's window is full), send a plain
+        ACK. Otherwise the peer never learns its data arrived, and both sides wait.'''
+        
+        if self.rcv_nxt != received_before and not any(r[2] == self.rcv_nxt for r in replies):
+            replies.append(self._keep_ack_inside_window(({"ACK"}, self.snd_nxt, self.rcv_nxt)))
+        return replies
+
+    def _keep_ack_inside_window(self, reply):
+        """A plain ACK must not start beyond the peer's window."""
+        flags, seq, ack, *data = reply
+        if data or flags != {"ACK"}:
+            return reply
+        oldest = self.unacked[0]["seq"] if self.unacked else self.snd_nxt
+        if (self.snd_nxt - oldest) & 0xFFFFFFFF > self.peer_window:
+            seq = seq_add(oldest, self.peer_window)
+        return (flags, seq, ack)
+
 
     def _release(self):
         """Send what the window now allows, then deal with a FIN that was held back."""
